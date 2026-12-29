@@ -36,8 +36,15 @@ jobs:
           persist-credentials: false
       - run: |
           export VELA_KEY="$(openssl rand -hex 32)"
-          docker compose up -d --build
           trap 'docker compose logs && docker compose down' EXIT
-          curl --retry 8 --retry-connrefused --fail http://127.0.0.1:8000/
+          docker compose up -d --build --wait --wait-timeout 90
+          curl -fsS http://127.0.0.1:8000/
           curl -fsS -H "Authorization: Bearer $VELA_KEY" http://127.0.0.1:8000/api/tasks
           docker compose exec -T vela python -c "from deepseek_harness import DeepSeekHarness"
+
+          endpoint=http://127.0.0.1:8000/api/tasks
+          auth="Authorization: Bearer $VELA_KEY"
+          id=$(curl -fsS -H "$auth" -H 'Content-Type: application/json' -H 'X-Vela: 1' \
+            -d '{"engine":"notes","prompt":"TODO: verify container"}' "$endpoint" | jq -er .id)
+          curl -fsS --max-time 30 -H "$auth" "$endpoint/$id/events"
+          curl -fsS -H "$auth" "$endpoint/$id/download" | grep -q 'verify container'
