@@ -1,0 +1,18 @@
+services:
+  vela:
+    build: .
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      VELA_KEY: ${VELA_KEY:?Set a private workspace key of at least 24 characters}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+    volumes:
+      - workspace:/data
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+volumes:
+  workspace:
