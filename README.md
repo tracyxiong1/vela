@@ -37,7 +37,7 @@ pnpm start
 VELA_DATA=work/dev-data PORT=8001 pnpm dev
 ```
 
-升级旧版工作区时，先停止旧服务并备份整个数据目录。新服务沿用 `vela.sqlite3` 中的 `tasks`、`events`、任务链接和历史事件。新旧版本使用不同的进程锁，请勿让它们同时访问同一个工作区。
+升级旧版工作区时，先停止旧服务并备份整个数据目录。新服务沿用 `vela.sqlite3` 中的 `tasks`、`events`、任务链接和历史事件，启动时添加项目、对话、创作参数和上下文表。新旧版本使用不同的进程锁，请勿让它们同时访问同一个工作区。
 
 ## 启用模型
 
@@ -56,7 +56,7 @@ docker compose logs -f vela
 
 端口仅映射到服务器的回环地址。个人使用可从客户端运行 `ssh -N -L 8000:127.0.0.1:8000 user@server`，然后打开本机工作台并输入工作区密钥。多设备访问请在前面配置 HTTPS 反向代理，关闭 SSE 缓冲，保留 Authorization 和 X-Vela 请求头，并设置请求限速及大小限制。勿向公网开放无密钥服务。浏览器把访问密钥放在当前标签页的 sessionStorage，退出工作区会清除。
 
-容器以非 root 用户运行，命名卷 `workspace` 持久化 /data。裸机默认数据目录为 ./data，可用 `VELA_DATA` 修改。数据库中包含明文输入、附件、事件和报告，需限制目录访问并自行设置备份和保留周期。默认保留全部历史。无密钥的裸机模式仅适合受信任的单用户本机。
+容器以非 root 用户运行，命名卷 `workspace` 持久化 /data。裸机默认数据目录为 ./data，可用 `VELA_DATA` 修改。数据库中包含明文输入、附件、项目指令、对话上下文、事件和报告，需限制目录访问并自行设置备份和保留周期。默认保留全部历史。无密钥的裸机模式仅适合受信任的单用户本机。
 
 ## 执行与恢复
 
@@ -67,19 +67,22 @@ docker compose logs -f vela
 
 ## API
 
-以 `/api/tasks` 为前缀。启用密钥时每次请求带 `Authorization: Bearer <VELA_KEY>`。POST 使用 JSON 和 `X-Vela: 1`，浏览器通过带鉴权的 fetch 消费 SSE。
+启用密钥时每次请求带 `Authorization: Bearer <VELA_KEY>`。POST 使用 JSON 和 `X-Vela: 1`，浏览器通过带鉴权的 fetch 消费 SSE。
 
 | 方法与路径 | 返回值 |
 | --- | --- |
-| GET /api/tasks | 列表和模型可用性 |
-| POST /api/tasks | 提交任务，返回 id |
+| GET /api/tasks | 任务记录、所属会话、项目、模型可用性和访问方式 |
+| POST /api/tasks | 提交任务，返回 id。可提供 projectId 或为已结束的最近一轮指定 parentId |
+| POST /api/projects | 使用 name 和可选 instructions 创建项目 |
+| POST /api/projects/{id} | 更新项目名和指令 |
+| POST /api/tasks/{id}/organize | 更新整个会话的 name、starred、archived 或 projectId，传 null 移出项目 |
 | GET /api/tasks/{id} | 状态、全部事件和报告 |
 | GET /api/tasks/{id}/events?after=0 | 按序补读后持续推送。重连时传最后收到的 seq |
 | POST /api/tasks/{id}/approve | 仅待审批任务可进入队列 |
 | POST /api/tasks/{id}/cancel | 取消未结束任务 |
 | GET /api/tasks/{id}/download | 下载 Markdown |
 
-本机无密钥模式下可直接提交请求。
+本机无密钥模式下可直接提交请求。创作参数 `preset` 与对话选项 `includeContext` 的类型见 [packages/shared/index.ts](packages/shared/index.ts)。
 
 ```sh
 curl -fsS http://127.0.0.1:8000/api/tasks \
@@ -95,7 +98,7 @@ pnpm test
 pnpm test:browser
 ```
 
-Vitest 启动独立的 HTTP 服务，覆盖取消、超时、重启恢复、鉴权、SSE 重连和下载。模型测试运行真实 SDK 和 dsh 子进程，使用本地模拟的流式响应，不调用付费模型。
+Vitest 启动独立的 HTTP 服务，覆盖旧库读取、项目、追问、审批快照、创作参数、取消、超时、重启恢复、鉴权、SSE 重连和下载。模型测试运行真实 SDK 和 dsh 子进程，使用本地模拟的流式响应，不调用付费模型。
 
 Playwright 默认启动临时工作区，验证桌面与手机尺寸下的任务流程与报告下载。默认在外部请求审批页中止任务。若没有安装 Chrome，先运行 `pnpm exec playwright install chromium`。如需使用现有测试实例，设置 `VELA_URL`，测试会在该实例中创建任务。
 

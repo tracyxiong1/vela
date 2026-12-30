@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { request } from "node:http";
+import { DatabaseSync } from "node:sqlite";
 import { listen } from "../apps/server/src/server.ts";
 import { Store } from "../apps/server/src/store.ts";
 import { ended, type Detail, type Status } from "../packages/shared/index.ts";
@@ -216,4 +217,209 @@ test("execution timeout and unfinished task limit", async () => {
   expect(job.events.at(-1)?.text).toContain("已终止");
   for (let i = 0; i < 32; i++) await submit("papers");
   expect((await api("", { engine: "notes", prompt: "test" })).status).toBe(429);
+});
+
+test("projects and follow-ups keep the original task URL, metadata and approval boundaries", async () => {
+  const project = { name: "产品周会", instructions: "按日期列出行动项" };
+  const response = await fetch(server.url + "/api/projects", {
+    method: "POST",
+    headers,
+    body: JSON.stringify(project),
+  });
+  expect(response.status).toBe(201);
+  const { id: projectId } = await response.json();
+  const base = { engine: "notes", prompt: "需要跟进" };
+  expect((await api("", { ...base, projectId: "a".repeat(32) })).status).toBe(
+    404,
+  );
+  const { id } = await (await api("", { ...base, projectId })).json();
+  await wait("/" + id);
+  const next = { parentId: id, engine: "papers", prompt: "city design" };
+  const { id: reply } = await (await api("", next)).json();
+  expect((await detail("/" + reply)).status).toBe("waiting");
+  expect((await api("", next)).status).toBe(409);
+  expect((await api("", { ...base, parentId: reply })).status).toBe(409);
+  expect(
+    (await api("/" + id + "/organize", { name: "跟进", starred: true })).ok,
+  ).toBe(true);
+  expect((await api("/" + id + "/organize", { status: "done" })).status).toBe(
+    422,
+  );
+  await restart();
+  const index = await (await api()).json();
+  expect(index.projects).toEqual([{ ...project, id: projectId }]);
+  expect(index.tasks[0]).toMatchObject({
+    id: reply,
+    parentId: id,
+    threadId: id,
+    starred: true,
+    name: "跟进",
+    projectId,
+  });
+  expect(index.tasks[1]).toMatchObject({ id, starred: true, projectId });
+  expect(
+    (await api("/" + reply + "/organize", { projectId: null, archived: true }))
+      .ok,
+  ).toBe(true);
+  expect((await (await api()).json()).tasks[1]).toMatchObject({
+    archived: true,
+    projectId: null,
+  });
+  expect((await detail("/" + id)).report).toContain("跟进");
+});
+
+test("creative presets generate local Markdown and preserve page limits across restarts", async () => {
+  const preset = { format: "slides", length: "4–6" };
+  const task = {
+    engine: "notes",
+    prompt: "销售回顾",
+    preset,
+    material: Array.from({ length: 9 }, (_, i) => "月度材料 " + (i + 1)).join(
+      "\n",
+    ),
+  };
+  for (const override of [
+    { engine: "papers" },
+    { engine: "csv" },
+    { preset: { ...preset, format: "design" } },
+    { preset: { format: "unknown" } },
+    { includeContext: true },
+  ]) {
+    expect((await api("", { ...task, ...override })).status).toBe(422);
+  }
+  const { id } = await (await api("", task)).json();
+  const job = await wait("/" + id);
+  expect(job.report?.match(/^## /gm)).toHaveLength(6);
+  expect(job.report?.match(/月度材料/g)).toHaveLength(9);
+  expect(job.report).toContain("幻灯片大纲");
+  await restart();
+  expect((await detail("/" + id)).preset).toEqual(preset);
+  expect((await (await api()).json()).tasks[0]).toMatchObject({
+    preset,
+    hasReport: true,
+    hasMaterial: true,
+  });
+});
+
+test("a model follow-up waits for approval with an immutable, optional context preview", async () => {
+  const mock = await withModel(
+    '{"plan":["准备内容"],"tool":"none"}',
+    "# 视频分镜",
+  );
+  const project = { name: "设计", instructions: "沿用品牌配色" };
+  const projects = server.url + "/api/projects";
+  const { id: projectId } = await (
+    await fetch(projects, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(project),
+    })
+  ).json();
+  const { id: parentId } = await (
+    await api("", {
+      projectId,
+      engine: "notes",
+      prompt: "产品发布会，周五起草首版。",
+    })
+  ).json();
+  const initial = await wait("/" + parentId);
+  const next = {
+    engine: "model",
+    prompt: "做个短片",
+    preset: { format: "video" },
+  };
+  const { id } = await (
+    await api("", { ...next, parentId, includeContext: true })
+  ).json();
+  const { status, context } = await detail("/" + id);
+  expect(status).toBe("waiting");
+  expect(context).toContain(initial.report);
+  expect(context).toContain(project.instructions);
+  expect(
+    (
+      await fetch(projects + "/" + projectId, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ ...project, instructions: "修改后的要求" }),
+      })
+    ).ok,
+  ).toBe(true);
+  const { id: withoutContext } = await (
+    await api("", { ...next, projectId })
+  ).json();
+  expect((await detail("/" + withoutContext)).context).toBeUndefined();
+  await restart();
+  expect((await detail("/" + id)).context).toBe(context);
+  expect(mock.calls).toHaveLength(0);
+  expect((await api("/" + id + "/approve", {})).ok).toBe(true);
+  await wait("/" + id);
+  expect(mock.calls).toHaveLength(2);
+  const input = JSON.stringify(mock.calls[0].messages);
+  expect(input).toContain("视频分镜");
+  expect(input).toContain("沿用品牌配色");
+  expect(input).toContain("周五起草首版");
+  expect(input).not.toContain("修改后的要求");
+  expect((await detail("/" + withoutContext)).status).toBe("waiting");
+});
+
+test("opens the original two-table workspace without rewriting tasks or replaying completed jobs", async () => {
+  await server.close();
+  const legacy = join(root, "legacy");
+  mkdirSync(legacy);
+  const db = new DatabaseSync(join(legacy, "vela.sqlite3"));
+  const id = "b".repeat(32);
+  db.exec(`CREATE TABLE tasks(id TEXT PRIMARY KEY,prompt TEXT,material TEXT,engine TEXT,search INTEGER,status TEXT,created REAL,report TEXT);
+   CREATE TABLE events(seq INTEGER PRIMARY KEY,task TEXT,kind TEXT,text TEXT,at REAL);`);
+  db.prepare("INSERT INTO tasks VALUES (?,?,?,'notes',0,'done',1,?)").run(
+    id,
+    "旧任务",
+    "原始内容",
+    "# 原有交付物",
+  );
+  db.prepare("INSERT INTO events VALUES (7,?,'done','原始事件',1)").run(id);
+  db.close();
+  server = await listen({ root: legacy, port: 0, hostname: "127.0.0.1" });
+  const original = await detail("/" + id);
+  expect(original.report).toBe("# 原有交付物");
+  expect(original.events).toEqual([
+    { seq: 7, text: "原始事件", kind: "done", at: 1 },
+  ]);
+  expect((await (await api()).json()).tasks[0]).toMatchObject({
+    threadId: id,
+    parentId: null,
+    starred: false,
+    hasMaterial: true,
+    hasReport: true,
+    projectId: null,
+  });
+  const reply = await api("", {
+    parentId: id,
+    engine: "notes",
+    prompt: "整理新需求",
+  });
+  expect(reply.status).toBe(201);
+  await wait("/" + (await reply.json()).id);
+  expect(await detail("/" + id)).toEqual(original);
+});
+test("video parameters are validated and determine local scene timing", async () => {
+  const base = { engine: "notes", prompt: "咖啡制作过程" };
+  const preset = {
+    format: "video",
+    genre: "讲解视频",
+    ratio: "16:9",
+    seconds: 30,
+  };
+  for (const bad of [
+    { ...preset, format: "website" },
+    { ...preset, theme: "柔光提案" },
+    { ...preset, seconds: 24 },
+    { ...preset, ratio: "2:3" },
+  ]) {
+    expect((await api("", { ...base, preset: bad })).status).toBe(422);
+  }
+  const { id } = await (await api("", { ...base, preset })).json();
+  const job = await wait("/" + id);
+  expect(job.preset).toEqual(preset);
+  expect(job.report).toContain("讲解视频 · 16:9 · 30 秒");
+  expect(job.report).toContain("24–30 秒");
 });

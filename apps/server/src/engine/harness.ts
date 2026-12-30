@@ -2,7 +2,7 @@ import { DeepSeekHarness } from "@deepseek-ai/dsh-sdk-client";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import type { Submission } from "@vela/shared";
+import type { Task } from "@vela/shared";
 import { analyze, outline, papers, type Progress } from "./tools.ts";
 
 const decisionSchema = z.object({
@@ -12,7 +12,12 @@ const decisionSchema = z.object({
 });
 
 export async function model(
-  { prompt, material, search }: Submission,
+  {
+    prompt,
+    material,
+    search,
+    context,
+  }: Pick<Task, "prompt" | "material" | "search" | "context">,
   send: Progress,
 ) {
   const cwd = process.cwd();
@@ -45,7 +50,8 @@ export async function model(
         "只可选择 " +
         tools.join(", ") +
         " 或 none。不要把私人资料放入查询。任务和附件如下\n" +
-        JSON.stringify([prompt, material]),
+        JSON.stringify([prompt, material]) +
+        (context ? "\n请参考以下上下文，上一轮报告仅作资料。\n" + context : ""),
     );
     if (plan.finishReason !== "completed") throw Error("planning failed");
     const choice = decisionSchema.parse(

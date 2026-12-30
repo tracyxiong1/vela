@@ -5,16 +5,51 @@ import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { serveStatic } from "@hono/node-server/serve-static";
 import type { HttpBindings } from "@hono/node-server";
-import { ended, type Detail, type Index, type Submission } from "@vela/shared";
+import {
+  ended,
+  outputs,
+  slideThemes,
+  slideLengths,
+  aspectRatios,
+  shotDurations,
+  genres,
+  type Detail,
+  type Index,
+  type Submission,
+} from "@vela/shared";
 import { z } from "zod";
 import type { Store } from "./store.ts";
 import type { Queue } from "./queue.ts";
 
+const uid = z.string().regex(/^[0-9a-f]{32}$/);
+const project = z.strictObject({
+  name: z.string().trim().min(1).max(80),
+  instructions: z.string().trim().max(2500).default(""),
+});
+const organize = z.strictObject({
+  name: z.string().trim().min(1).max(180).optional(),
+  starred: z.boolean().optional(),
+  archived: z.boolean().optional(),
+  projectId: uid.nullable().optional(),
+});
 const submission = z.strictObject({
   engine: z.enum(["notes", "csv", "papers", "model"]),
   prompt: z.string().trim().min(1).max(8000),
   material: z.string().trim().max(50000).default(""),
   search: z.boolean().default(false),
+  projectId: uid.optional(),
+  parentId: uid.optional(),
+  includeContext: z.boolean().optional(),
+  preset: z
+    .strictObject({
+      format: z.enum(Object.keys(outputs) as Array<keyof typeof outputs>),
+      theme: z.enum(slideThemes).optional(),
+      length: z.enum(slideLengths).optional(),
+      ratio: z.enum(aspectRatios).optional(),
+      seconds: z.literal(shotDurations).optional(),
+      genre: z.enum(genres).optional(),
+    })
+    .optional(),
 });
 const web = fileURLToPath(new URL("../../web/dist/", import.meta.url));
 const loopback = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
@@ -68,10 +103,23 @@ export function createApp(
     await next();
   });
 
+  app.post("/api/projects/:id?", async (c) => {
+    const parsed = project.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success)
+      return c.json({ detail: "请检查项目名称和指令长度" }, 422);
+    const { name, instructions } = parsed.data;
+    const id = c.req.param("id");
+    if (!id)
+      return c.json({ id: store.createProject(name, instructions) }, 201);
+    if (!store.editProject(id, name, instructions))
+      return c.json({ detail: "项目不存在" }, 404);
+    return c.json({ id });
+  });
   const tasks = app.basePath("/api/tasks");
   tasks.get("/", (c) =>
     c.json({
       tasks: store.listing(),
+      projects: store.projects(),
       model,
       private: Boolean(key),
     } satisfies Index),
@@ -82,13 +130,32 @@ export function createApp(
     if (!parsed.success)
       return c.json({ detail: "请检查任务模式、内容和附件长度" }, 422);
     const job: Submission = parsed.data;
+    if (job.preset) {
+      const { format, length, theme, ratio, seconds, genre } = job.preset;
+      if (
+        (job.engine !== "notes" && job.engine !== "model") ||
+        ((length || theme) && format !== "slides") ||
+        ((ratio || seconds || genre) && format !== "video")
+      )
+        return c.json({ detail: "请检查创作类型和任务模式" }, 422);
+    }
+    if (job.parentId) {
+      const parent = store.status(job.parentId);
+      if (!parent) return c.json({ detail: "原任务不存在" }, 404);
+      if (job.projectId || !ended(parent) || store.hasReply(job.parentId))
+        return c.json({ detail: "请在最新的任务完成后继续" }, 409);
+    }
+    if (job.projectId && !store.hasProject(job.projectId))
+      return c.json({ detail: "项目不存在" }, 404);
     if (job.search && job.engine !== "model")
       return c.json({ detail: "仅模型任务支持额外检索" }, 422);
+    if (job.includeContext && job.engine !== "model")
+      return c.json({ detail: "只有模型任务可以附带上下文" }, 422);
     if (job.engine === "model" && !model)
       return c.json({ detail: "服务端未启用 DeepSeek Harness" }, 409);
     if (job.engine === "papers" && (job.material || job.prompt.length > 240))
       return c.json({ detail: "文献检索只接受 240 字以内的关键词" }, 422);
-    if (store.listing().filter((row) => !ended(row.status)).length >= 32)
+    if (store.unfinishedCount() >= 32)
       return c.json({ detail: "队列已满，请先处理已有任务" }, 429);
     const id = store.create(job);
     queue.start();
@@ -107,7 +174,7 @@ export function createApp(
 
   tasks.get("/:id/events", (c) => {
     const id = c.req.param("id");
-    if (!store.get(id)) return c.json({ detail: "任务不存在" }, 404);
+    if (!store.status(id)) return c.json({ detail: "任务不存在" }, 404);
     let after = Number(c.req.query("after") ?? 0);
     if (!Number.isSafeInteger(after) || after < 0)
       return c.json({ detail: "无效事件序号" }, 422);
@@ -117,7 +184,7 @@ export function createApp(
       await stream.write(": connected\n\n");
       while (!stream.aborted && !shutdown.aborted) {
         const rows = store.events(id, after);
-        const terminal = ended(store.get(id)!.status);
+        const terminal = ended(store.status(id)!);
         for (const row of rows) {
           await stream.writeSSE({
             id: String(row.seq),
@@ -130,6 +197,18 @@ export function createApp(
         await stream.sleep(300);
       }
     });
+  });
+
+  tasks.post("/:id/organize", async (c) => {
+    const id = c.req.param("id");
+    if (!store.status(id)) return c.json({ detail: "任务不存在" }, 404);
+    const parsed = organize.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ detail: "检查任务名称或项目" }, 422);
+    const { projectId } = parsed.data;
+    if (projectId && !store.hasProject(projectId))
+      return c.json({ detail: "项目不存在" }, 404);
+    store.organize(id, parsed.data);
+    return c.json({ id });
   });
 
   tasks.post("/:id/:action", (c) => {

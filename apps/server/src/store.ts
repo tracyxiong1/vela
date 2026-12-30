@@ -2,7 +2,17 @@ import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { mkdirSync } from "node:fs";
-import type { Event, Job, Status, Submission, Task } from "@vela/shared";
+import {
+  outputs,
+  type Entry,
+  type Event,
+  type Organization,
+  type Project,
+  type Status,
+  type Submission,
+  type Task,
+  type Preset,
+} from "@vela/shared";
 
 const plans = {
   papers: ["检索 Crossref 文献", "核对 DOI 并排序", "生成文献速览"],
@@ -35,6 +45,19 @@ export class Store {
         CREATE TABLE IF NOT EXISTS events(
           seq INTEGER PRIMARY KEY, task TEXT, kind TEXT, text TEXT, at REAL);
         CREATE INDEX IF NOT EXISTS history ON events(task,seq);
+        CREATE TABLE IF NOT EXISTS projects (
+          id TEXT PRIMARY KEY, name TEXT NOT NULL, instructions TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS threads (
+          id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', starred INTEGER NOT NULL DEFAULT 0,
+          archived INTEGER NOT NULL DEFAULT 0, projectId TEXT REFERENCES projects(id) ON DELETE SET NULL);
+        CREATE TABLE IF NOT EXISTS replies (
+          task TEXT PRIMARY KEY REFERENCES tasks(id), threadId TEXT NOT NULL,
+          parentId TEXT NOT NULL UNIQUE REFERENCES tasks(id));
+        CREATE INDEX IF NOT EXISTS thread_history ON replies(threadId);
+        CREATE TABLE IF NOT EXISTS task_presets (
+          task TEXT PRIMARY KEY REFERENCES tasks(id), settings TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS task_context (
+          task TEXT PRIMARY KEY REFERENCES tasks(id), content TEXT NOT NULL);
       `);
       for (const row of this.db
         .prepare("SELECT id FROM tasks WHERE status='running'")
@@ -84,7 +107,38 @@ export class Store {
           status,
           Date.now() / 1000,
         );
-      this.event(id, "plan", plans[job.engine].join(" → "));
+      if (job.parentId) {
+        const threadId = this.threadId(job.parentId);
+        this.db
+          .prepare("INSERT INTO replies(task,threadId,parentId) VALUES(?,?,?)")
+          .run(id, threadId, job.parentId);
+        this.db
+          .prepare("UPDATE threads SET archived=0 WHERE id=?")
+          .run(threadId);
+      } else if (job.projectId) {
+        this.db
+          .prepare("INSERT INTO threads(id,projectId) VALUES(?,?)")
+          .run(id, job.projectId);
+      }
+      if (job.preset)
+        this.db
+          .prepare("INSERT INTO task_presets(task,settings) VALUES(?,?)")
+          .run(id, JSON.stringify(job.preset));
+      // Freeze exactly what will be sent before requesting approval.
+      if (job.engine === "model" && job.includeContext) {
+        const context = this.contextFor(job);
+        if (context)
+          this.db
+            .prepare("INSERT INTO task_context VALUES(?,?)")
+            .run(id, context);
+      }
+      this.event(
+        id,
+        "plan",
+        job.preset && job.engine === "notes"
+          ? "整理素材 → 编排结构 → 生成" + outputs[job.preset.format]
+          : plans[job.engine].join(" → "),
+      );
       this.event(
         id,
         status,
@@ -116,15 +170,148 @@ export class Store {
 
   get(id: string) {
     const row = this.db.prepare("SELECT * FROM tasks WHERE id=?").get(id);
-    return row ? ({ ...row, search: Boolean(row.search) } as Task) : undefined;
+    if (!row) return;
+    const preset = this.db
+      .prepare("SELECT settings FROM task_presets WHERE task=?")
+      .get(id)?.settings;
+    const context =
+      row.engine === "model" &&
+      this.db.prepare("SELECT content FROM task_context WHERE task=?").get(id)
+        ?.content;
+    return {
+      ...row,
+      search: Boolean(row.search),
+      ...(preset && { preset: formatPreset(preset) }),
+      ...(context ? { context } : {}),
+    } as Task;
   }
 
-  listing() {
+  private contextFor(job: Submission) {
+    const thread = job.parentId ? this.threadId(job.parentId) : undefined;
+    const projectId = thread
+      ? this.db.prepare("SELECT projectId FROM threads WHERE id=?").get(thread)
+          ?.projectId
+      : job.projectId;
+    const instructions = projectId
+      ? this.db
+          .prepare("SELECT instructions FROM projects WHERE id=?")
+          .get(projectId)?.instructions
+      : undefined;
+    const items = instructions ? ["项目指令\n" + instructions] : [];
+    if (job.parentId) {
+      const previous = this.get(job.parentId);
+      if (previous?.report)
+        items.push(
+          "上一轮任务\n" +
+            previous.prompt.slice(0, 2000) +
+            "\n上一轮报告（最多 12000 字符）\n" +
+            previous.report.slice(0, 12000),
+        );
+    }
+    return items.join("\n\n");
+  }
+
+  threadId(id: string) {
+    return String(
+      this.db.prepare("SELECT threadId FROM replies WHERE task=?").get(id)
+        ?.threadId ?? id,
+    );
+  }
+
+  hasReply(id: string) {
+    return Boolean(
+      this.db.prepare("SELECT 1 FROM replies WHERE parentId=?").get(id),
+    );
+  }
+
+  status(id: string) {
+    return this.db.prepare("SELECT status FROM tasks WHERE id=?").get(id)
+      ?.status as Status | undefined;
+  }
+
+  unfinishedCount() {
+    return Number(
+      this.db
+        .prepare(
+          "SELECT count(*) AS n FROM tasks WHERE status IN ('queued','running','waiting')",
+        )
+        .get()!.n,
+    );
+  }
+
+  hasProject(id: string) {
+    return Boolean(
+      this.db.prepare("SELECT 1 FROM projects WHERE id=?").get(id),
+    );
+  }
+
+  projects() {
+    return this.db
+      .prepare("SELECT * FROM projects ORDER BY rowid DESC")
+      .all() as Project[];
+  }
+
+  createProject(name: string, instructions: string) {
+    const id = randomUUID().replaceAll("-", "");
+    this.db
+      .prepare("INSERT INTO projects VALUES (?,?,?)")
+      .run(id, name, instructions);
+    return id;
+  }
+
+  editProject(id: string, name: string, instructions: string) {
+    return this.db
+      .prepare("UPDATE projects SET name=?,instructions=? WHERE id=?")
+      .run(name, instructions, id).changes;
+  }
+
+  organize(task: string, patch: Partial<Organization>) {
+    const thread = this.threadId(task);
+    this.transaction(() => {
+      this.db
+        .prepare("INSERT OR IGNORE INTO threads(id) VALUES(?)")
+        .run(thread);
+      for (const field of [
+        "name",
+        "starred",
+        "archived",
+        "projectId",
+      ] as const) {
+        const value = patch[field];
+        if (value === undefined) continue;
+        this.db
+          .prepare("UPDATE threads SET " + field + "=? WHERE id=?")
+          .run(typeof value === "boolean" ? Number(value) : value, thread);
+      }
+    });
+  }
+
+  listing(): Entry[] {
     return this.db
       .prepare(
-        "SELECT id,substr(prompt,1,90) AS prompt,engine,status,created FROM tasks ORDER BY created DESC,rowid DESC",
+        `
+      SELECT t.id,substr(t.prompt,1,90) AS prompt,t.engine,t.status,t.created,
+             coalesce(r.threadId,t.id) AS threadId,r.parentId,
+             coalesce(h.name,'') AS name,h.starred,h.archived,h.projectId,
+             octet_length(t.material)>0 AS hasMaterial,t.report IS NOT NULL AS hasReport,p.settings
+      FROM tasks t LEFT JOIN replies r ON r.task=t.id
+      LEFT JOIN threads h ON h.id=coalesce(r.threadId,t.id)
+      LEFT JOIN task_presets p ON p.task=t.id
+      ORDER BY t.created DESC,t.rowid DESC
+    `,
       )
-      .all() as Job[];
+      .all()
+      .map(
+        ({ settings, ...row }) =>
+          ({
+            ...row,
+            ...(settings ? { preset: formatPreset(settings) } : {}),
+            starred: Boolean(row.starred),
+            archived: Boolean(row.archived),
+            hasMaterial: Boolean(row.hasMaterial),
+            hasReport: Boolean(row.hasReport),
+          }) as Entry,
+      );
   }
 
   next() {
@@ -143,4 +330,8 @@ export class Store {
       )
       .all(id, after) as Event[];
   }
+}
+
+function formatPreset(value: unknown): Preset {
+  return JSON.parse(String(value));
 }
