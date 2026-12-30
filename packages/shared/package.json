@@ -1,0 +1,6 @@
+{
+  "name": "@vela/shared",
+  "private": true,
+  "type": "module",
+  "exports": "./index.ts"
+}

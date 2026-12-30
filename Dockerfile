@@ -1,20 +1,30 @@
-FROM node:22-bookworm-slim AS ui
-WORKDIR /src/web
-COPY web/package*.json ./
-RUN npm ci --no-audit --no-fund
-COPY web/ ./
-RUN npm run build
-
-FROM python:3.11-slim-bookworm
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 VELA_DATA=/data
+FROM node:24.24.0-bookworm-slim AS base
 WORKDIR /app
-COPY requirements*.txt ./
-ARG WITH_MODEL=1
-RUN if [ "$WITH_MODEL" = "1" ]; then pip install --no-cache-dir -r requirements-model.txt; \
-    else pip install --no-cache-dir -r requirements.txt; fi \
-    && useradd -m -u 10001 vela && install -d -o vela -g vela -m 700 /data
-COPY vela/ ./vela/
-COPY --from=ui /src/web/dist ./web/dist/
+RUN npm install -g pnpm@10.34.5
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY apps/server/package.json apps/server/
+COPY apps/web/package.json apps/web/
+COPY packages/shared/package.json packages/shared/
+
+FROM base AS build
+RUN pnpm install --frozen-lockfile
+COPY apps/ apps/
+COPY packages/ packages/
+COPY tsconfig.json ./
+COPY tests/ tests/
+RUN pnpm build
+
+FROM base AS production
+RUN pnpm --filter @vela/server... install --prod --frozen-lockfile
+
+FROM node:24.24.0-bookworm-slim
+ENV NODE_ENV=production HOST=0.0.0.0 VELA_DATA=/data
+WORKDIR /app
+RUN useradd -m -u 10001 vela && install -d -o vela -g vela -m 700 /data
+COPY --from=production /app/ ./
+COPY apps/server/ apps/server/
+COPY packages/shared/ packages/shared/
+COPY --from=build /app/apps/web/dist/ apps/web/dist/
 USER vela
 EXPOSE 8000
-CMD ["python", "-m", "uvicorn", "vela.app:app", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers"]
+CMD ["node", "apps/server/src/index.ts"]

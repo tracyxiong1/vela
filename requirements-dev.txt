@@ -1,4 +1,0 @@
--r requirements-model.txt
-pytest==9.2.0
-playwright==1.66.1
-ruff==0.17.8

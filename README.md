@@ -4,16 +4,14 @@ Vela 是一个可自托管的中文 Agent 工作台。把任务交给服务器�
 
 ## 先跑一个任务
 
-需要 Python 3.11、Node.js 22.12+ 和 Linux 或 macOS。以下命令从空目录开始，不需要模型密钥。
+在 Linux 或 macOS 上使用 pnpm 10.34.5。安装依赖时，pnpm 会根据根目录的 `devEngines.runtime` 为项目准备 Node.js 24.24.0。首次运行无需模型密钥。
 
 ```sh
 git clone https://github.com/tracyxiong1/vela.git
 cd vela
-python3.11 -m venv .venv
-. .venv/bin/activate
-python -m pip install -r requirements.txt
-(cd web && npm ci && npm run build)
-python -m uvicorn vela.app:app --host 127.0.0.1 --port 8000 --no-proxy-headers
+pnpm install --frozen-lockfile
+pnpm build
+pnpm start
 ```
 
 打开 [工作台](http://127.0.0.1:8000)。选择「分析一份数据」，展开示例附件查看三个月的收入，点击向上箭头提交。完成后可在报告中核对平均收入 **49,900.00**，再下载原文件。
@@ -29,17 +27,23 @@ python -m uvicorn vela.app:app --host 127.0.0.1 --port 8000 --no-proxy-headers
 
 示例卡只填充可编辑的输入。前两种模式使用确定性算法，附件存在时输入框作为标题。附件限一个 UTF-8 文本文件，最多 5 万字符。文献模式只接收最多 240 字的检索词。所有模式都生成真实文件。
 
-## 启用模型
+## 本地开发
 
-在已激活的虚拟环境内安装可选依赖。
+前端位于 `apps/web`，使用 React 和 Vite。后端位于 `apps/server`，使用 Hono 和 Node.js 内置 SQLite。两端共用 `packages/shared` 中的任务类型和状态。Node.js 直接执行 TypeScript 源码，`pnpm build` 检查类型并构建前端，`pnpm start` 由同一个端口提供工作台和 API。
+
+安装依赖后，在仓库根目录运行 `pnpm dev`。打开 [开发工作台](http://127.0.0.1:5173)，Vite 自动将 API 请求转发到本机后端。后端默认监听 `127.0.0.1:8000`，可用 `HOST` 和 `PORT` 调整。如果已有服务在运行，使用独立数据目录和端口启动开发环境。
 
 ```sh
-python -m pip install -r requirements-model.txt
+VELA_DATA=work/dev-data PORT=8001 pnpm dev
 ```
 
-通过部署环境的密钥管理功能设置服务端环境变量 `DEEPSEEK_API_KEY`，重启服务。工作台将显示可用的 DeepSeek Agent。密钥不要放进前端、Git 或任务输入。可用 `DEEPSEEK_BASE_URL` 选择可信的兼容端点，当前 SDK 走流式 Messages 接口。模型调用可能产生费用。
+升级旧版工作区时，先停止旧服务并备份整个数据目录。新服务沿用 `vela.sqlite3` 中的 `tasks`、`events`、任务链接和历史事件。新旧版本使用不同的进程锁，请勿让它们同时访问同一个工作区。
 
-Vela 使用 [DeepSeek Harness Python SDK](https://github.com/deepseek-ai/deepseek-harness/tree/master/python/sdk) 和同版本的运行时，通过标准输入输出上的 JSON-RPC 调用 `deepseek-v4-flash`。每个任务创建独立的 Harness home 和会话。`vela/restricted.yml` 关闭了 `sdk-minimal` 的持久 Shell 和文件工具。模型只能提议一个 Vela 工具或跳过工具，服务端核对权限，再把工具结果送回同一会话。要接其他引擎，可替换 `vela/engine.py` 中的 `model()`，保持进度事件和最终 Markdown 接口不变。
+## 启用模型
+
+项目已包含 SDK 和运行时。通过部署环境的密钥管理功能设置服务端环境变量 `DEEPSEEK_API_KEY`，重启服务。工作台将显示可用的 DeepSeek Agent。密钥不要放进前端、Git 或任务输入。可用 `DEEPSEEK_BASE_URL` 选择可信的兼容端点，当前 SDK 走流式 Messages 接口。模型调用可能产生费用。
+
+Vela 使用 [DeepSeek Harness TypeScript SDK](https://github.com/deepseek-ai/deepseek-harness/tree/master/packages/sdk/client) 和同版本的运行时，通过标准输入输出上的 JSON-RPC 调用 `deepseek-v4-flash`。每个任务创建独立的 Harness home 和会话。`apps/server/restricted.yml` 关闭了 `sdk-minimal` 的持久 Shell 和文件工具。模型只能提议一个 Vela 工具或跳过工具，服务端核对权限，再把工具结果送回同一会话。要接其他引擎，可替换 `apps/server/src/engine/harness.ts` 中的 `model()`，保持进度事件和最终 Markdown 接口不变。
 
 ## 云端部署
 
@@ -56,7 +60,7 @@ docker compose logs -f vela
 
 ## 执行与恢复
 
-- FastAPI 启动后台队列，SQLite WAL 保存状态和事件。一个数据目录只允许一个服务进程，按创建顺序串行处理，最多 32 个未结束任务。请勿增加 Uvicorn workers。
+- Node.js 服务启动后台队列，SQLite WAL 保存状态和事件。一个数据目录只允许一个服务进程，按创建顺序串行处理，最多 32 个未结束任务。
 - 每个任务运行在独立子进程和临时目录中。每次执行上限 4 分钟，中止时结束进程组，已发出的外部请求可能仍会被服务商计费。临时目录与环境变量白名单只提供进程级隔离。当前版本面向可信个人工作区，未实现多租户沙箱、任意网页操作或通用代码执行。
 - 关闭浏览器不影响队列。服务重启后，排队任务继续，待审批任务保留，运行中断的任务标为失败，以免自动重复调用。可编辑重提。正常完成后任务目录被回收。
 - 同一个工作区的设备可以查看所有任务、授权和中止。报告可能包含未经核实的模型内容或外部链接，请自行核对。
@@ -86,17 +90,13 @@ curl -fsS http://127.0.0.1:8000/api/tasks \
 ## 验证
 
 ```sh
-python -m pip install -r requirements-dev.txt
-ruff check vela tests
-ruff format --check vela tests
-python -m pytest -q
-(cd web && npm ci && npm run build)
+pnpm build
+pnpm test
+pnpm test:browser
 ```
 
-模型集成测试启动真实 SDK 和 dsh 子进程，使用本地流式响应夹具，不调用付费模型。浏览器测试优先使用已安装的 google-chrome，缺少时先运行 `python -m playwright install chromium`。在单独终端启动干净、无密钥的测试实例。
+Vitest 启动独立的 HTTP 服务，覆盖取消、超时、重启恢复、鉴权、SSE 重连和下载。模型测试运行真实 SDK 和 dsh 子进程，使用本地模拟的流式响应，不调用付费模型。
 
-```sh
-VELA_DATA=work/test-data python -m uvicorn vela.app:app --port 18761 --no-proxy-headers
-```
+Playwright 默认启动临时工作区，验证桌面与手机尺寸下的任务流程与报告下载。默认在外部请求审批页中止任务。若没有安装 Chrome，先运行 `pnpm exec playwright install chromium`。如需使用现有测试实例，设置 `VELA_URL`，测试会在该实例中创建任务。
 
-运行 `python tests/browser.py` 验证桌面与手机尺寸下的提交、重载、取消、报告和下载。使用 `VELA_LIVE=1 python tests/browser.py` 额外访问 Crossref，并在关闭原页面后通过独立浏览器上下文检查 DOI。截图保存在忽略提交的 work/ 目录。
+运行 `VELA_LIVE=1 pnpm test:browser` 会把示例检索词发送给 Crossref，关闭原页面后在新的浏览器上下文检查 DOI 链接。截图保存在忽略提交的 `work/` 目录。

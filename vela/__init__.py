@@ -1,1 +1,0 @@
-"""Vela agent server."""

@@ -6,9 +6,9 @@ services:
     healthcheck:
       test:
         - CMD
-        - python
-        - -c
-        - "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/', timeout=2).close()"
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:8000/', {signal: AbortSignal.timeout(2000)}).then(r => process.exit(r.ok ? 0 : 1))"
       interval: 10s
       timeout: 4s
       start_period: 15s
@@ -18,6 +18,7 @@ services:
     environment:
       VELA_KEY: ${VELA_KEY:?Set a private workspace key of at least 24 characters}
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-}
     volumes:
       - workspace:/data
     cap_drop: [ALL]

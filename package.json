@@ -1,0 +1,30 @@
+{
+  "name": "vela",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.34.5",
+  "devEngines": {
+    "runtime": {
+      "name": "node",
+      "version": "24.24.0",
+      "onFail": "download"
+    }
+  },
+  "scripts": {
+    "dev": "concurrently -k -n api,web 'node --watch apps/server/src/index.ts' 'pnpm --dir apps/web dev'",
+    "check": "tsc --noEmit && pnpm --dir apps/web exec tsc --noEmit",
+    "build": "pnpm check && pnpm --dir apps/web exec vite build",
+    "start": "node apps/server/src/index.ts",
+    "test": "vitest run --dir tests --testTimeout=30000",
+    "test:browser": "node tests/browser.ts",
+    "format": "prettier --write apps/server/src apps/web/src apps/web/index.html packages/shared/*.ts tests/*.ts"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1",
+    "@types/node": "^24.0.0",
+    "concurrently": "^9.2.1",
+    "prettier": "^3.10.3",
+    "typescript": "^5.9.3",
+    "vitest": "^4.0.0"
+  }
+}

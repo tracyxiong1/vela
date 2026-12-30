@@ -10,23 +10,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - run: pip install -r requirements-dev.txt
-      - run: ruff check vela tests && ruff format --check vela tests
-      - run: python -m pytest -q
-      - run: npm ci && npm run build
-        working-directory: web
-      - name: Browser workflow
-        run: |
-          python -m uvicorn vela.app:app --no-proxy-headers --port 18761 &
-          trap 'kill $!' EXIT
-          curl --retry 8 --retry-connrefused --fail http://127.0.0.1:18761/api/tasks
-          python tests/browser.py
+          node-version: 24.24.0
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm test
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm test:browser
   container:
     runs-on: ubuntu-latest
     timeout-minutes: 12
@@ -40,7 +33,7 @@ jobs:
           docker compose up -d --build --wait --wait-timeout 90
           curl -fsS http://127.0.0.1:8000/
           curl -fsS -H "Authorization: Bearer $VELA_KEY" http://127.0.0.1:8000/api/tasks
-          docker compose exec -T vela python -c "from deepseek_harness import DeepSeekHarness"
+          docker compose exec -T -w /app/apps/server vela node --input-type=module -e "import { DeepSeekHarness } from '@deepseek-ai/dsh-sdk-client'"
 
           endpoint=http://127.0.0.1:8000/api/tasks
           auth="Authorization: Bearer $VELA_KEY"

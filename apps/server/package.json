@@ -1,0 +1,13 @@
+{
+  "name": "@vela/server",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@deepseek-ai/dsh-sdk-client": "0.3.0-rc.2",
+    "@hono/node-server": "^1.19.0",
+    "@vela/shared": "workspace:*",
+    "csv-parse": "^6.1.0",
+    "hono": "^4.10.0",
+    "zod": "^4.0.0"
+  }
+}

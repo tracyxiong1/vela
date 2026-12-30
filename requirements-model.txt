@@ -1,2 +1,0 @@
--r requirements.txt
-deepseek-harness-sdk==0.3.0rc2

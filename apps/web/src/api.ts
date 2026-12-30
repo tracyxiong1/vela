@@ -1,34 +1,12 @@
-export const modes = {
-  notes: "文本整理",
-  csv: "数据分析",
-  papers: "文献检索",
-  model: "DeepSeek Agent",
-};
-export const statuses = {
-  waiting: "待审批",
-  queued: "排队中",
-  running: "执行中",
-  cancelled: "已中止",
-  done: "已完成",
-  failed: "未完成",
-};
-export type Mode = keyof typeof modes;
-export type Status = keyof typeof statuses;
-export type Job = {
-  id: string;
-  prompt: string;
-  engine: Mode;
-  status: Status;
-  created: number;
-};
-export type Event = { seq: number; kind: string; text: string; at: number };
-export type Detail = Job & {
-  report: string | null;
-  events: Event[];
-  material: string;
-  search: boolean;
-};
-export type Index = { tasks: Job[]; model: boolean; private: boolean };
+import {
+  ended,
+  statuses,
+  type Detail,
+  type Event,
+  type Status,
+  type Submission,
+} from "@vela/shared";
+export * from "@vela/shared";
 
 export async function request(path = "", options: RequestInit = {}) {
   const response = await fetch("/api/tasks" + path, {
@@ -51,6 +29,8 @@ export async function request(path = "", options: RequestInit = {}) {
   }
   return response;
 }
+export function post(path: "", body: Submission): Promise<{ id: string }>;
+export function post(path: string): Promise<{ status: Status }>;
 export async function post(path: string, body: unknown = {}) {
   return (
     await request(path, { method: "POST", body: JSON.stringify(body) })
@@ -64,8 +44,6 @@ export async function download(id: string) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 3000);
 }
-export const ended = (status: Status) =>
-  ["failed", "done", "cancelled"].includes(status);
 
 export async function watch(
   id: string,
