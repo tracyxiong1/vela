@@ -5,11 +5,13 @@ import {
   type Event,
   type Status,
   type Submission,
+  type Organization,
+  type Project,
 } from "@vela/shared";
 export * from "@vela/shared";
 
-export async function request(path = "", options: RequestInit = {}) {
-  const response = await fetch("/api/tasks" + path, {
+async function api(path: string, options: RequestInit) {
+  const response = await fetch("/api" + path, {
     ...options,
     headers: {
       "Content-Type": "application/json",
@@ -28,6 +30,27 @@ export async function request(path = "", options: RequestInit = {}) {
     );
   }
   return response;
+}
+export function request(path = "", options: RequestInit = {}) {
+  return api("/tasks" + path, options);
+}
+export async function organize(id: string, patch: Partial<Organization>) {
+  await request("/" + id + "/organize", {
+    method: "POST",
+    body: JSON.stringify(patch),
+  });
+}
+export async function saveProject({
+  id,
+  name,
+  instructions,
+}: Project): Promise<{ id: string }> {
+  return (
+    await api("/projects" + (id ? "/" + id : ""), {
+      method: "POST",
+      body: JSON.stringify({ name, instructions }),
+    })
+  ).json();
 }
 export function post(path: "", body: Submission): Promise<{ id: string }>;
 export function post(path: string): Promise<{ status: Status }>;
@@ -84,7 +107,8 @@ export async function watch(
             ? (event.kind as Status)
             : current.status;
           current = { ...current, status, events: [...current.events, event] };
-          update(current);
+          // Fetch the final task and its report together after the SSE stream ends.
+          if (!ended(current.status)) update(current);
         }
       }
     } catch {

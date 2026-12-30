@@ -7,8 +7,11 @@
     "dev": "vite"
   },
   "dependencies": {
+    "@floating-ui/react": "0.27.16",
+    "@tabler/icons-react": "3.64.0",
     "@vela/shared": "workspace:*",
     "lucide-react": "^0.577.0",
+    "pptxgenjs": "4.0.1",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "react-markdown": "^10.1.0",
